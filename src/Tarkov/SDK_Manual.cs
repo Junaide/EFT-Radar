@@ -17,11 +17,32 @@ namespace SDK
             {
                 return new uint[] { _playerBody, Offsets.PlayerBody.SkeletonRootJoint, Offsets.DizSkinningSkeleton._values, MemList<byte>.ArrOffset, MemList<byte>.ArrStartOffset + (uint)index * 0x8, 0x10 };
             }
+
+            /// <summary>
+            /// Bone chain with the BifacialTransform hop. Use when the bone field is a
+            /// BifacialTransform rather than a plain Transform - most limb bones are.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static uint[] GetTransformChain(Bones index, bool bifacial)
+            {
+                if (!bifacial)
+                    return GetTransformChain(index);
+
+                return new uint[] { _playerBody, Offsets.PlayerBody.SkeletonRootJoint, Offsets.DizSkinningSkeleton._values, MemList<byte>.ArrOffset, MemList<byte>.ArrStartOffset + (uint)index * 0x8, Offsets.BifacialTransform.Original, 0x10 };
+            }
         }
 
         public readonly struct BodyAnimator // \uE670 : IAnimator, IAnimatorNotificator
         {
             public const uint UnityAnimator = 0x10; // Type: UnityEngine.Animator
+        }
+
+        /// <summary>
+        /// EFT.BifacialTransform - proxies a real Transform at +0x10.
+        /// </summary>
+        public readonly partial struct BifacialTransform
+        {
+            public const uint Original = 0x10;
         }
 
         public readonly partial struct FirearmController
@@ -42,6 +63,18 @@ namespace SDK
             {
                 return new uint[] { PlayerBody, Offsets.PlayerBody.SkeletonRootJoint, Offsets.DizSkinningSkeleton._values, MemList<byte>.ArrOffset, MemList<byte>.ArrStartOffset + (uint)index * 0x8, 0x10 };
             }
+
+            /// <summary>
+            /// Bone chain with the BifacialTransform hop, for observed players.
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static uint[] GetTransformChain(Bones index, bool bifacial)
+            {
+                if (!bifacial)
+                    return GetTransformChain(index);
+
+                return new uint[] { PlayerBody, Offsets.PlayerBody.SkeletonRootJoint, Offsets.DizSkinningSkeleton._values, MemList<byte>.ArrOffset, MemList<byte>.ArrStartOffset + (uint)index * 0x8, Offsets.BifacialTransform.Original, 0x10 };
+            }
         }
 
         public readonly partial struct HealthSystem
@@ -59,7 +92,6 @@ namespace SDK
         {
             public const uint Value = 0x40; // Int32 — _value field (DEC 1)
         }
-
     }
 
     public readonly partial struct Enums
@@ -77,55 +109,38 @@ namespace SDK
         [Flags]
         public enum ETagStatus : int
         {
-            // Token: 0x04002525 RID: 9509
             [Description("Unaware")]
             Unaware = 1,
-            // Token: 0x04002526 RID: 9510
             [Description("Aware")]
             Aware = 2,
-            // Token: 0x04002527 RID: 9511
             [Description("Combat")]
             Combat = 4,
-            // Token: 0x04002528 RID: 9512
             [Description("Solo")]
             Solo = 8,
-            // Token: 0x04002529 RID: 9513
             [Description("Coop")]
             Coop = 16,
-            // Token: 0x0400252A RID: 9514
             [Description("Bear")]
             Bear = 32,
-            // Token: 0x0400252B RID: 9515
             [Description("Usec")]
             Usec = 64,
-            // Token: 0x0400252C RID: 9516
             [Description("Scav")]
             Scav = 128,
-            // Token: 0x0400252D RID: 9517
             [Description("TargetSolo")]
             TargetSolo = 256,
-            // Token: 0x0400252E RID: 9518
             [Description("TargetMultiple")]
             TargetMultiple = 512,
-            // Token: 0x0400252F RID: 9519
             [Description("Healthy")]
             Healthy = 1024,
-            // Token: 0x04002530 RID: 9520
             [Description("Injured")]
             Injured = 2048,
-            // Token: 0x04002531 RID: 9521
             [Description("Badly Injured")]
             BadlyInjured = 4096,
-            // Token: 0x04002532 RID: 9522
             [Description("Dying")]
             Dying = 8192,
-            // Token: 0x04002533 RID: 9523
             [Description("Birdeye")]
             Birdeye = 16384,
-            // Token: 0x04002534 RID: 9524
             [Description("Knight")]
             Knight = 32768,
-            // Token: 0x04002535 RID: 9525
             [Description("BigPipe")]
             BigPipe = 65536
         }
