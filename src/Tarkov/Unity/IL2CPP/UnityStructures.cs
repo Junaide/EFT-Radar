@@ -10,15 +10,14 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
     [StructLayout(LayoutKind.Explicit)]
     public readonly struct GameObjectManager
     {
-        [FieldOffset(0x20)]
+        /// <summary>Sentinel.PreviousObjectLink - last active node. Embedded inline at GOM+0x18.</summary>
+        [FieldOffset(0x18)]
         public readonly ulong LastActiveNode;
 
-        [FieldOffset(0x28)]
+        /// <summary>Sentinel.NextObjectLink - first active node.</summary>
+        [FieldOffset(0x20)]
         public readonly ulong ActiveNodes;
 
-        // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
-        // Internal cache (name ¡ú GameObject)
-        // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
         private static readonly Dictionary<string, ulong> _nameCache = new();
         private static readonly object _cacheLock = new();
 
@@ -27,8 +26,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             lock (_cacheLock)
                 _nameCache.Clear();
         }
-
-        // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 
         public static ulong GetAddr(ulong unityBase)
         {
@@ -76,9 +73,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             return Memory.ReadValue<GameObjectManager>(gomAddress, false);
         }
 
-        // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
-        // ? NEW: Robust name-based lookup
-        // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
         public ulong GetGameObjectByName(
             string name,
             bool ignoreCase = true,
@@ -100,8 +94,7 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             var first = Memory.ReadValue<LinkedListObject>(ActiveNodes);
             var last = Memory.ReadValue<LinkedListObject>(LastActiveNode);
 
-            ulong result =
-                ScanForward(first, last, name, ignoreCase);
+            ulong result = ScanForward(first, last, name, ignoreCase);
 
             if (result == 0)
                 result = ScanBackward(last, first, name, ignoreCase);
@@ -114,15 +107,15 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
             return result;
         }
+
         public ulong FindBehaviourByClassName(string className)
         {
             var first = Memory.ReadValue<LinkedListObject>(ActiveNodes);
             var last = Memory.ReadValue<LinkedListObject>(LastActiveNode);
 
-            ulong result =
-                ScanForwardForComponent(first, last, className);
+            ulong result = ScanForwardForComponent(first, last, className);
             if (result == 0)
-                ScanBackwardForComponent(last, first, className);
+                result = ScanBackwardForComponent(last, first, className);
 
             return result;
         }
@@ -258,15 +251,13 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             }
             catch
             {
-                // paging / transient failure ¡ú skip node
                 return false;
             }
         }
 
-        // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
-        // Existing helpers stay untouched
-        // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
-
+        /// <summary>
+        /// Component -> parent GameObject via Component.GameObject (0x30), then component lookup by class name.
+        /// </summary>
         public static ulong GetComponentFromBehaviour(
             ulong componentObject,
             string className,
@@ -280,7 +271,7 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             }
 
             ulong gameObjectPtr = Memory.ReadPtr(
-                componentObject + UnityOffsets.GameObject.ComponentsOffset);
+                componentObject + UnityOffsets.Component.GameObject);
 
             if (!gameObjectPtr.IsValidVirtualAddress())
             {
@@ -294,8 +285,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                 className);
         }
     }
-
-    // ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     public readonly struct LinkedListObject
