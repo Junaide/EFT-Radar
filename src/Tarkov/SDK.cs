@@ -238,10 +238,6 @@ namespace SDK
             public static uint Ribcage = 0x148;
             public static uint Fireport = 0x1D0;
         }
-        public readonly partial struct BifacialTransform
-        {
-            public static uint Original = 0x10;
-        }
         public readonly partial struct TransformLinks
         {
             public static uint Self = 0x28;

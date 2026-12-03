@@ -59,7 +59,7 @@ namespace eft_dma_radar.Common.Unity
             /// <summary>Component count. Equals ComponentsOffset + ComponentArray.Size.</summary>
             public const uint ComponentCountOffset = 0x58;
 
-            /// <summary>Bytes per ComponentArray entry.</summary>
+            /// <summary>Offset to component[1]'s slot (0x10 stride + 0x08 element offset). Not a stride.</summary>
             public const uint ComponentStep = 0x18;
 
             public const uint NameOffset = 0x78;
@@ -69,6 +69,7 @@ namespace eft_dma_radar.Common.Unity
         #region ComponentArray
         /// <summary>
         /// Header is inline: {ArrayBase, MemLabelId, Size, Capacity}. ArrayBase must be dereferenced.
+        /// Elements are PPtr&lt;Component&gt;: {int fileID, pad, SInt64 pathID} - 16 bytes, pointer at +0x8.
         /// </summary>
         public readonly struct ComponentArray
         {
@@ -77,11 +78,14 @@ namespace eft_dma_radar.Common.Unity
             public const uint Size = 0x10;
             public const uint Capacity = 0x18;
 
-            /// <summary>Entry[0] component pointer, relative to ArrayBase.</summary>
+            /// <summary>Offset to the component pointer inside one element.</summary>
             public const uint Items = 0x08;
 
-            /// <summary>Entry stride.</summary>
-            public const uint EntryStride = 0x18;
+            /// <summary>Element stride. PPtr&lt;Component&gt; = {int fileID, pad, SInt64 pathID}.</summary>
+            public const uint EntryStride = 0x10;
+
+            /// <summary>Component -> ObjectClass pointer.</summary>
+            public const uint ObjectClass = 0x20;
         }
         #endregion
 
@@ -267,7 +271,7 @@ namespace eft_dma_radar.Common.Unity
             Transform.InternalOffset
         ];
 
-        /// <summary>GameWorld GameObject -> native GameWorld instance.</summary>
+        /// <summary>GameWorld GameObject -> native GameWorld instance. GameWorld is component[1].</summary>
         public static readonly uint[] GameWorldChain =
         [
             GameObject.ComponentsOffset,

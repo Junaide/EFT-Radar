@@ -67,17 +67,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
         // ── Entry point ──────────────────────────────────────────────────────────
 
         /// <summary>
-        /// Resolves IL2CPP offsets at runtime and applies them to
-        /// <see cref="Offsets"/> via reflection. Hardcoded defaults in SDK.cs
-        /// serve as fallback for any field that cannot be resolved.
-        /// 
-        /// Runs only once per process lifetime: after a successful dump the
-        /// results are persisted to <c>il2cpp_offsets.json</c> next to the
-        /// executable.  On subsequent calls (e.g. game restarts) the cache is
-        /// loaded instead of re-reading the TypeInfoTable, which may no longer
-        /// be accessible after the first ~10 minutes in-game.
-        /// </summary>
-        /// <summary>
         /// Forces a full live re-dump, bypassing the run-once guard and cache.
         /// Deletes the existing cache file so offsets are read fresh from memory.
         /// </summary>
@@ -139,8 +128,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             }
 
             // ── Fast path: load from cache ───────────────────────────────────────
-            // If the cache was written against the same TypeInfoTableRva (i.e. the
-            // same game binary), skip the expensive live memory read entirely.
             if (TryLoadCache(Offsets.Special.TypeInfoTableRva))
             {
                 _dumped = true;
@@ -165,6 +152,8 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                 return;
             }
 
+            Log.WriteLine($"[Il2CppDumper] tablePtr=0x{tablePtr:X}");
+
             // Scan the full type table — needed for name lookups AND TypeIndex resolution.
             // Retry up to 10 times (with 1s delay) for transient DMA failures during loading.
             const int MinExpectedClasses = 1_000;
@@ -186,7 +175,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             }
 
             // Sanity gate: a healthy IL2CPP binary has tens of thousands of classes.
-            // If we found very few, the table pointer is likely stale or corrupt.
             if (classes.Count < MinExpectedClasses)
             {
                 Log.WriteLine($"[Il2CppDumper] ABORT: Only {classes.Count} classes found (expected ≥{MinExpectedClasses}) — TypeInfoTable likely corrupt or stale.");
@@ -198,14 +186,12 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
             // Dedup numbering: when multiple classes share the same sanitized base name,
             // the first is keyed as "World", the second as "World_2", third as "World_3", etc.
-            // This matches the C++ AppSDK naming convention used by the schema.
             var baseNameSeen = new Dictionary<string, int>(classes.Count, StringComparer.Ordinal);
 
             foreach (var (name, _, ptr, idx) in classes)
             {
                 var san = SanitizeName(name);
 
-                // Index by raw name and sanitized name (first-wins via TryAdd).
                 nameLookup.TryAdd(name, ptr);
                 nameToIndex.TryAdd(name, idx);
                 if (san != name)
@@ -214,8 +200,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                     nameToIndex.TryAdd(san, idx);
                 }
 
-                // Dedup numbering by sanitized base name:
-                // First "World" → key "World", second → "World_2", third → "World_3", etc.
                 if (baseNameSeen.TryGetValue(san, out int seen))
                 {
                     int next = seen + 1;
@@ -230,13 +214,10 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                 }
             }
 
-            // Dynamically resolve TypeIndex values for known singleton classes.
             ResolveTypeIndices(nameToIndex);
 
-            // Build schema AFTER TypeIndex resolution so it picks up updated values.
             var schema = BuildSchema();
 
-            // Reflection: locate nested types inside Offsets once.
             var offsetsType = typeof(Offsets);
             const BindingFlags bf = BindingFlags.Public | BindingFlags.Static;
 
@@ -270,7 +251,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                     resolvedVia = $"name=\"{sc.Il2CppName}\"";
                 }
 
-                // Find the target struct in Offsets via reflection.
                 var nestedType = offsetsType.GetNestedType(sc.CsName, BindingFlags.Public | BindingFlags.NonPublic);
                 if (nestedType is null)
                 {
@@ -318,7 +298,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                             }
                         }
 
-                        // FieldInfo::offset is signed. Positive → uint, negative → int.
                         object value = offset >= 0 ? (object)(uint)offset : (object)offset;
                         if (TrySetField(nestedType, sf.CsName, value, bf))
                             updated++;
@@ -334,20 +313,12 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             if (fallback > 0 || classesSkipped > 0)
                 NotificationsShared.Warning($"IL2CPP dump partial: {fallback} fallback offset(s), {classesSkipped} class(es) skipped. Check logs.");
 
-            // Persist to cache so future game restarts (where the TypeInfoTable may
-            // no longer be readable) can skip the live dump entirely.
             _dumped = true;
             SaveCache();
         }
 
         // ── Reflection helpers ───────────────────────────────────────────────────
 
-        /// <summary>
-        /// Attempts to set a static field on a type via reflection.
-        /// Handles uint/ulong/int type conversion automatically.
-        /// For const fields (IsLiteral), skips silently (cannot set at runtime).
-        /// For uint[] fields (deref chains), updates only the first element.
-        /// </summary>
         private static bool TrySetField(Type type, string fieldName, object value, BindingFlags bf)
         {
             var fi = type.GetField(fieldName, bf);
@@ -357,13 +328,11 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                 return false;
             }
 
-            // const (literal) fields cannot be changed at runtime — skip silently.
             if (fi.IsLiteral)
                 return true;
 
             try
             {
-                // Convert the dumped value to the declared field type.
                 var target = fi.FieldType;
                 object converted;
 
@@ -375,12 +344,11 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                     converted = Convert.ToInt32(value);
                 else if (target == typeof(uint[]))
                 {
-                    // Deref-chain field: update only the first element with the dumped offset.
                     var arr = (uint[])fi.GetValue(null);
                     if (arr is not null && arr.Length > 0)
                     {
                         arr[0] = Convert.ToUInt32(value);
-                        return true; // array is reference type — already mutated in place
+                        return true;
                     }
                     return false;
                 }
@@ -404,15 +372,15 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
         /// <summary>
         /// Reads all IL2CppClass* entries from a pre-resolved type-info table pointer.
-        /// Uses scatter reads to batch all DMA operations (2 scatter rounds instead of ~4 reads per class).
-        /// Reads the pointer array in chunks to avoid oversized DMA reads during early loading.
+        /// Pointer array is read in small chunks: a full-table read exceeds the DMA
+        /// scatter request cap, so failed chunks are zero-padded to keep indices aligned.
         /// </summary>
         private static List<(string Name, string Namespace, ulong KlassPtr, int Index)> ReadAllClassesFromTable(ulong tablePtr)
         {
             var result = new List<(string, string, ulong, int)>(4096);
 
             // Step 1: Read all class pointers in chunks to handle partially-mapped memory.
-            const int chunkSize = 4096;
+            const int chunkSize = 128;
             var allPtrs = new List<ulong>(MaxClasses);
 
             for (int offset = 0; offset < MaxClasses; offset += chunkSize)
@@ -423,11 +391,11 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                 catch (Exception ex)
                 {
                     if (allPtrs.Count == 0)
-                        Log.WriteLine($"[Il2CppDumper] ReadArray failed: {ex.Message}");
-                    break; // DMA failure — use whatever we've read so far
+                        Log.WriteLine($"[Il2CppDumper] ReadArray failed at offset {offset} (count {toRead}): {ex.Message}");
+                    allPtrs.AddRange(new ulong[toRead]); // pad so indices stay aligned
+                    continue;
                 }
 
-                // Check if this chunk has any valid entries.
                 bool hasValid = false;
                 for (int i = 0; i < chunk.Length; i++)
                 {
@@ -437,7 +405,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
                 allPtrs.AddRange(chunk);
 
-                // If this chunk had no valid entries, we've passed the end of the table.
                 if (!hasValid)
                     break;
             }
@@ -447,7 +414,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
             var ptrs = allPtrs;
 
-            // Collect indices of valid class pointers.
             var validIndices = new List<int>(ptrs.Count / 2);
             for (int i = 0; i < ptrs.Count; i++)
             {
@@ -458,7 +424,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             if (validIndices.Count == 0)
                 return result;
 
-            // Step 2: Scatter read name_ptr + namespace_ptr for every valid class (one 16-byte read each).
             var ptrEntries = new ScatterReadEntry<ClassNamePtrs>[validIndices.Count];
             var scatterBatch = new IScatterEntry[validIndices.Count];
 
@@ -470,7 +435,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
             Memory.ReadScatter(scatterBatch, false);
 
-            // Step 3: Scatter read all name and namespace strings in one batch.
             var nameEntries = new ScatterReadEntry<UTF8String>[validIndices.Count];
             var nsEntries = new ScatterReadEntry<UTF8String>[validIndices.Count];
             var stringBatch = new List<IScatterEntry>(validIndices.Count * 2);
@@ -497,7 +461,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
             Memory.ReadScatter(stringBatch.ToArray(), false);
 
-            // Step 4: Build results.
             for (int j = 0; j < validIndices.Count; j++)
             {
                 int i = validIndices[j];
@@ -528,12 +491,10 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             var fieldsBase = ReadPtr(klassPtr + K_Fields);
             if (!fieldsBase.IsValidVirtualAddress()) return result;
 
-            // Bulk read the entire field array in one DMA operation.
             RawFieldInfo[] rawFields;
             try { rawFields = Memory.ReadArray<RawFieldInfo>(fieldsBase, fieldCount, false); }
             catch { return result; }
 
-            // Scatter read all field name strings in one batch.
             var nameEntries = new ScatterReadEntry<UTF8String>[rawFields.Length];
             var scatter = new List<IScatterEntry>(rawFields.Length);
 
@@ -549,7 +510,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             if (scatter.Count > 0)
                 Memory.ReadScatter(scatter.ToArray(), false);
 
-            // Build results.
             for (int i = 0; i < rawFields.Length; i++)
             {
                 string name = nameEntries[i] is not null && !nameEntries[i].IsFailed
@@ -576,7 +536,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             try { methodPtrs = Memory.ReadArray<ulong>(methodsBase, methodCount, false); }
             catch { return result; }
 
-            // Scatter read MethodPointer + NamePtr for all methods in one batch.
             var infoEntries = new ScatterReadEntry<RawMethodInfo>[methodPtrs.Length];
             var scatter1 = new List<IScatterEntry>(methodPtrs.Length);
 
@@ -590,7 +549,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             if (scatter1.Count > 0)
                 Memory.ReadScatter(scatter1.ToArray(), false);
 
-            // Scatter read all method name strings in one batch.
             var nameEntries = new ScatterReadEntry<UTF8String>[methodPtrs.Length];
             var scatter2 = new List<IScatterEntry>(methodPtrs.Length);
 
@@ -609,7 +567,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             if (scatter2.Count > 0)
                 Memory.ReadScatter(scatter2.ToArray(), false);
 
-            // Build results.
             for (int i = 0; i < methodPtrs.Length; i++)
             {
                 if (nameEntries[i] is null || nameEntries[i].IsFailed) continue;
@@ -627,11 +584,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
         // ── String / pointer helpers ─────────────────────────────────────────────
 
-        /// <summary>
-        /// Converts between the two IL2CPP backing field naming conventions:
-        ///   "&lt;Name&gt;k__BackingField"  ↔  "_Name_k__BackingField"
-        /// Returns null if the input is not a backing field name.
-        /// </summary>
         private static string FlipBackingFieldConvention(string name)
         {
             const string suffix = "k__BackingField";
@@ -640,14 +592,12 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
             if (name.Length > suffix.Length + 2 && name[0] == '<')
             {
-                // <Name>k__BackingField → _Name_k__BackingField
                 var inner = name[1..name.IndexOf('>')];
                 return $"_{inner}_{suffix}";
             }
 
             if (name.Length > suffix.Length + 2 && name[0] == '_')
             {
-                // _Name_k__BackingField → <Name>k__BackingField
                 var inner = name[1..^suffix.Length];
                 if (inner.EndsWith('_'))
                     inner = inner[..^1];
@@ -671,10 +621,6 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             catch { return null; }
         }
 
-        /// <summary>
-        /// Replaces non-alphanumeric/non-underscore characters with '_'.
-        /// e.g. "World`2" → "World_2", "SlotView`2" → "SlotView_2"
-        /// </summary>
         private static string SanitizeName(string name)
         {
             if (string.IsNullOrEmpty(name)) return name;
@@ -686,6 +632,5 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
             }
             return new string(sb);
         }
-
     }
 }
