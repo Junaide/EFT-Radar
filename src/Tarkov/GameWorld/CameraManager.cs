@@ -7,6 +7,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -26,26 +27,32 @@ namespace eft_dma_radar.Tarkov.GameWorld
 {
     /// <summary>
     /// IL2CPP Camera manager:
-    ///  - Primary: EFT.CameraControl.CameraManager.Instance
-    ///  - Backup:  Unity AllCameras + GameObject name search
+    ///  - Primary: Unity AllCameras + GameObject name search
+    ///  - Backup:  EFT.CameraControl.CameraManager.Instance (TypeInfo statics, field scan)
     /// </summary>
     public sealed class CameraManager : CameraManagerBase
     {
+        private const uint CameraGameObjectOffset = 0x48;
+        private const uint ManagedToNativeOffset = 0x10;
+        private const uint ManagerScanLimit = 0x200;
+        private const uint StaticScanLimit = 0x100;
+
         private static ulong _eftCameraManagerInstance;
         private static ulong _eftCameraManagerClassPtr;
         private static ulong _allCamerasAddr;
         private static bool _staticInitDone;
         private static bool _debugDumpDone;
+        private static bool _offsetProbed;
         private Action<ScatterReadIndex>? _viewMatrixCallback;
         private Action<ScatterReadIndex>? _fovAspectCallback;
 
         /// <summary>
-        /// FPS Camera (unscoped).
+        /// FPS Camera (unscoped), native pointer.
         /// </summary>
         public override ulong FPSCamera { get; }
 
         /// <summary>
-        /// Optic Camera (ads/scoped).
+        /// Optic Camera (ads/scoped), native pointer.
         /// </summary>
         public override ulong OpticCamera { get; }
 
@@ -75,9 +82,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
         /// <summary>
         /// Pre-warms static camera data on game startup (once per game session).
-        /// Resolves the AllCameras global address and Camera struct offsets via
-        /// signature scan. Does NOT attempt to find CameraManager.Instance —
-        /// that is a per-raid operation performed in the constructor.
         /// </summary>
         public static void Initialize()
         {
@@ -97,13 +101,18 @@ namespace eft_dma_radar.Tarkov.GameWorld
         }
 
         /// <summary>
-        /// Multi-path resolver:
-        ///  1) EFT.CameraControl.CameraManager.Instance
-        ///  2) Unity AllCameras + GameObject name search
+        /// Multi-path resolver. AllCameras first (self-contained), CameraManager.Instance second.
         /// </summary>
         private static bool TryResolveCameras(out ulong fpsCamera, out ulong opticCamera)
         {
-            // 1) Primary: IL2CPP CameraManager singleton
+            // 1) Unity AllCameras + GameObject name search
+            if (TryResolveViaAllCamerasByName(out fpsCamera, out opticCamera))
+            {
+                Log.Write(AppLogLevel.Info, "Using Unity AllCameras + name search path.", "CameraManager");
+                return true;
+            }
+
+            // 2) IL2CPP CameraManager singleton
             _eftCameraManagerInstance = FindCameraManagerInstance();
             if (_eftCameraManagerInstance.IsValidVirtualAddress())
             {
@@ -113,14 +122,7 @@ namespace eft_dma_radar.Tarkov.GameWorld
                     Log.Write(AppLogLevel.Info, "Using CameraManager.Instance cameras.", "CameraManager");
                     return true;
                 }
-                Log.Write(AppLogLevel.Warning, "Instance found but camera fields unreadable — falling back to AllCameras.", "CameraManager");
-            }
-
-            // 2) Backup: Unity AllCameras + name-based search
-            if (TryResolveViaAllCamerasByName(out fpsCamera, out opticCamera))
-            {
-                Log.Write(AppLogLevel.Info, "Using Unity AllCameras + name search fallback.", "CameraManager");
-                return true;
+                Log.Write(AppLogLevel.Warning, "Instance found but camera fields unreadable.", "CameraManager");
             }
 
             fpsCamera = 0;
@@ -130,7 +132,8 @@ namespace eft_dma_radar.Tarkov.GameWorld
         }
 
         /// <summary>
-        /// Primary path: use EFT.CameraControl.CameraManager.Instance and its Camera / OpticCameraManager fields.
+        /// Backup path: managed CameraManager singleton, camera fields located by class name
+        /// rather than by hardcoded field offset (CameraManagerMono / CameraManagerRs differ).
         /// </summary>
         private static bool TryResolveViaCameraManagerInstance(out ulong fpsCamera, out ulong opticCamera)
         {
@@ -142,40 +145,33 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 if (!_eftCameraManagerInstance.IsValidVirtualAddress())
                     return false;
 
-                // FPS camera
-                var fpsCameraRef = Memory.ReadPtr(_eftCameraManagerInstance + Offsets.EFTCameraManager.Camera, false);
-                if (!fpsCameraRef.IsValidVirtualAddress())
+                // Optic manager first, so the plain "Camera" scan cannot claim it.
+                if (TryFindComponentByClassName(_eftCameraManagerInstance, "OpticCameraManager", out var opticManager))
+                {
+                    if (TryFindCameraField(opticManager, out var optic))
+                        opticCamera = optic;
+                }
+
+                if (!TryFindCameraField(_eftCameraManagerInstance, out var fps))
                     return false;
 
-                var name = ObjectClass.ReadName(fpsCameraRef, 32, false);
-                if (!string.Equals(name, "Camera", StringComparison.Ordinal))
-                    return false;
+                if (opticCamera == fps)
+                    opticCamera = 0;
 
-                fpsCamera = Memory.ReadPtr(fpsCameraRef + UnityOffsets.ObjectClass.MonoBehaviourOffset, false);
-                if (!fpsCamera.IsValidVirtualAddress() || !ValidateCameraMatrix(fpsCamera))
-                    return false;
+                fpsCamera = fps;
 
-                // Optic camera
-                var opticCameraManager = Memory.ReadPtr(_eftCameraManagerInstance + Offsets.EFTCameraManager.OpticCameraManager, false);
-                if (!opticCameraManager.IsValidVirtualAddress())
-                    return false;
-
-                var opticCameraRef = Memory.ReadPtr(opticCameraManager + Offsets.OpticCameraManager.Camera, false);
-                if (!opticCameraRef.IsValidVirtualAddress())
-                    return false;
-
-                name = ObjectClass.ReadName(opticCameraRef, 32, false);
-                if (!string.Equals(name, "Camera", StringComparison.Ordinal))
-                    return false;
-
-                opticCamera = Memory.ReadPtr(opticCameraRef + UnityOffsets.ObjectClass.MonoBehaviourOffset, false);
                 if (!opticCamera.IsValidVirtualAddress())
-                    return false;
+                {
+                    // Optic is optional for a usable ESP; synthesize a second reference is not needed.
+                    Log.Write(AppLogLevel.Warning, "Optic camera not found; FPS only.", "CameraManager");
+                    opticCamera = fpsCamera;
+                }
 
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                Log.Write(AppLogLevel.Error, $"TryResolveViaCameraManagerInstance failed: {ex.Message}", "CameraManager");
                 fpsCamera = 0;
                 opticCamera = 0;
                 return false;
@@ -183,7 +179,92 @@ namespace eft_dma_radar.Tarkov.GameWorld
         }
 
         /// <summary>
-        /// Backup path: Unity AllCameras static + GameObject name search.
+        /// Scans a managed object's fields for a reference whose class name matches,
+        /// then resolves its native pointer.
+        /// </summary>
+        private static bool TryFindCameraField(ulong owner, out ulong nativeCamera)
+        {
+            nativeCamera = 0;
+
+            for (uint off = 0; off < ManagerScanLimit; off += 8)
+            {
+                try
+                {
+                    if (!Memory.TryReadValue(owner + off, out ulong reference))
+                        continue;
+                    if (!reference.IsValidVirtualAddress())
+                        continue;
+
+                    if (!string.Equals(TryClassName(reference), "Camera", StringComparison.Ordinal))
+                        continue;
+
+                    if (!Memory.TryReadValue(reference + ManagedToNativeOffset, out ulong native))
+                        continue;
+                    if (!native.IsValidVirtualAddress())
+                        continue;
+
+                    if (!ResolveViewMatrixOffset(native))
+                        continue;
+
+                    nativeCamera = native;
+                    return true;
+                }
+                catch
+                {
+                    // next field
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Scans a managed object's fields for a reference whose class name contains <paramref name="className"/>.
+        /// </summary>
+        private static bool TryFindComponentByClassName(ulong owner, string className, out ulong found)
+        {
+            found = 0;
+
+            for (uint off = 0; off < ManagerScanLimit; off += 8)
+            {
+                try
+                {
+                    if (!Memory.TryReadValue(owner + off, out ulong reference))
+                        continue;
+                    if (!reference.IsValidVirtualAddress())
+                        continue;
+
+                    var name = TryClassName(reference);
+                    if (name is null || !name.Contains(className, StringComparison.Ordinal))
+                        continue;
+
+                    found = reference;
+                    return true;
+                }
+                catch
+                {
+                    // next field
+                }
+            }
+
+            return false;
+        }
+
+        private static string? TryClassName(ulong managedObject)
+        {
+            try
+            {
+                return ObjectClass.ReadName(managedObject, 48, false);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Primary path: Unity AllCameras list.
+        /// Entry (managed Camera) -> GameObject(+0x48) -> UTF-8 name -> native camera(+0x10).
         /// </summary>
         private static bool TryResolveViaAllCamerasByName(out ulong fpsCamera, out ulong opticCamera)
         {
@@ -210,9 +291,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
                 try
                 {
-                    // Internal Unity list layout:
-                    // [0x00] -> items array (camera*[])
-                    // [0x08] -> int count
                     itemsPtr = Memory.ReadPtr(allCamerasPtr + 0x0, false);
                     count = Memory.ReadValue<int>(allCamerasPtr + 0x8, false);
                 }
@@ -228,20 +306,18 @@ namespace eft_dma_radar.Tarkov.GameWorld
                     return false;
                 }
 
-                Log.Write(AppLogLevel.Debug, $"AllCameras: items=0x{itemsPtr:X}, count={count}", "CameraManager");
-
                 FindCamerasByName(itemsPtr, count, out fpsCamera, out opticCamera);
 
-                if (!fpsCamera.IsValidVirtualAddress() || !ValidateCameraMatrix(fpsCamera))
+                if (!fpsCamera.IsValidVirtualAddress())
                 {
-                    Log.Write(AppLogLevel.Warning, "AllCameras fallback: FPS camera invalid/matrix failed.", "CameraManager");
-                    fpsCamera = 0;
+                    Log.Write(AppLogLevel.Warning, "AllCameras fallback: FPS camera not found.", "CameraManager");
+                    return false;
                 }
 
                 if (!opticCamera.IsValidVirtualAddress())
-                    opticCamera = 0;
+                    opticCamera = fpsCamera;
 
-                return fpsCamera != 0 && opticCamera != 0;
+                return true;
             }
             catch (Exception ex)
             {
@@ -253,7 +329,7 @@ namespace eft_dma_radar.Tarkov.GameWorld
         }
 
         /// <summary>
-        /// Scan AllCameras list for “FPS Camera” / “Optic Camera” style names.
+        /// Scan the AllCameras list for FPS / Optic camera names and resolve each to its native pointer.
         /// </summary>
         private static void FindCamerasByName(ulong itemsPtr, int count, out ulong fpsCamera, out ulong opticCamera)
         {
@@ -267,12 +343,11 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 try
                 {
                     ulong entryAddr = itemsPtr + (uint)(i * 0x8);
-                    var cameraPtr = Memory.ReadPtr(entryAddr, false);
-                    if (!cameraPtr.IsValidVirtualAddress())
+                    var wrapper = Memory.ReadPtr(entryAddr, false);
+                    if (!wrapper.IsValidVirtualAddress())
                         continue;
 
-                    // Component -> GameObject -> Name
-                    var gameObject = Memory.ReadPtr(cameraPtr + UnityOffsets.GameObject.ObjectClassOffset, false);
+                    var gameObject = Memory.ReadPtr(wrapper + CameraGameObjectOffset, false);
                     if (!gameObject.IsValidVirtualAddress())
                         continue;
 
@@ -280,7 +355,8 @@ namespace eft_dma_radar.Tarkov.GameWorld
                     if (!namePtr.IsValidVirtualAddress())
                         continue;
 
-                    var name = Memory.ReadUnityString(namePtr, 64, false);
+                    // GameObject::m_Name is a raw UTF-8 char*.
+                    var name = Memory.ReadString(namePtr, 64, false);
                     if (string.IsNullOrEmpty(name))
                         continue;
 
@@ -293,11 +369,21 @@ namespace eft_dma_radar.Tarkov.GameWorld
                          name.IndexOf("BaseOptic", StringComparison.OrdinalIgnoreCase) >= 0) &&
                         name.IndexOf("Camera", StringComparison.OrdinalIgnoreCase) >= 0;
 
+                    if (!isFps && !isOptic)
+                        continue;
+
+                    var native = Memory.ReadPtr(wrapper + ManagedToNativeOffset, false);
+                    if (!native.IsValidVirtualAddress())
+                        continue;
+
+                    if (!ResolveViewMatrixOffset(native))
+                        continue;
+
                     if (isFps && fpsCamera == 0)
-                        fpsCamera = cameraPtr;
+                        fpsCamera = native;
 
                     if (isOptic && opticCamera == 0)
-                        opticCamera = cameraPtr;
+                        opticCamera = native;
 
                     if (fpsCamera != 0 && opticCamera != 0)
                         break;
@@ -310,57 +396,102 @@ namespace eft_dma_radar.Tarkov.GameWorld
         }
 
         /// <summary>
-        /// Quick sanity check for a camera's view matrix.
+        /// Candidate view-matrix offsets, current value first.
         /// </summary>
-        private static bool ValidateCameraMatrix(ulong cameraPtr)
+        private static readonly uint[] ViewMatrixCandidates = [0x118, 0x128, 0xA8, 0x374, 0xE8];
+
+        /// <summary>
+        /// Validates candidate matrix offsets against the live camera and pins the first that reads
+        /// as a real matrix. Runs once per session.
+        /// </summary>
+        private static bool ResolveViewMatrixOffset(ulong nativeCamera)
         {
+            if (_offsetProbed && TryReadMatrix(nativeCamera, UnityOffsets.Camera.ViewMatrix, out _))
+                return true;
+
+            var seen = new HashSet<uint>();
+            var candidates = new List<uint>(ViewMatrixCandidates.Length + 1) { UnityOffsets.Camera.ViewMatrix };
+            candidates.AddRange(ViewMatrixCandidates);
+
+            foreach (var candidate in candidates)
+            {
+                if (!seen.Add(candidate))
+                    continue;
+
+                if (!TryReadMatrix(nativeCamera, candidate, out _))
+                    continue;
+
+                if (UnityOffsets.Camera.ViewMatrix != candidate)
+                {
+                    Log.Write(AppLogLevel.Info, $"Camera.ViewMatrix probed: 0x{UnityOffsets.Camera.ViewMatrix:X} → 0x{candidate:X}", "CameraManager");
+                    UnityOffsets.Camera.ViewMatrix = candidate;
+                }
+
+                _offsetProbed = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Reads and sanity-checks a view matrix at the given offset.
+        /// </summary>
+        private static bool TryReadMatrix(ulong cameraPtr, uint offset, out Matrix4x4 matrix)
+        {
+            matrix = default;
+
             try
             {
-                var vmAddr = cameraPtr + UnityOffsets.Camera.ViewMatrix;
-                var vm = Memory.ReadValue<Matrix4x4>(vmAddr, false);
-
-                if (float.IsNaN(vm.M11) || float.IsInfinity(vm.M11) ||
-                    float.IsNaN(vm.M22) || float.IsInfinity(vm.M22) ||
-                    float.IsNaN(vm.M33) || float.IsInfinity(vm.M33) ||
-                    float.IsNaN(vm.M44) || float.IsInfinity(vm.M44))
+                if (!Memory.TryReadValue(cameraPtr + offset, out matrix))
                     return false;
-
-                if (vm.M11 == 0f && vm.M22 == 0f && vm.M33 == 0f && vm.M44 == 0f)
-                    return false;
-
-                // simple translation sanity
-                if (Math.Abs(vm.M41) > 5000f || Math.Abs(vm.M42) > 5000f || Math.Abs(vm.M43) > 5000f)
-                    return false;
-
-                return true;
             }
             catch
             {
                 return false;
             }
+
+            if (!float.IsFinite(matrix.M11) || !float.IsFinite(matrix.M22) ||
+                !float.IsFinite(matrix.M33) || !float.IsFinite(matrix.M44))
+                return false;
+
+            if (!float.IsFinite(matrix.M14) || !float.IsFinite(matrix.M24) || !float.IsFinite(matrix.M34))
+                return false;
+
+            int nonZero = 0;
+            if (matrix.M11 != 0f) nonZero++;
+            if (matrix.M12 != 0f) nonZero++;
+            if (matrix.M13 != 0f) nonZero++;
+            if (matrix.M21 != 0f) nonZero++;
+            if (matrix.M22 != 0f) nonZero++;
+            if (matrix.M23 != 0f) nonZero++;
+            if (matrix.M31 != 0f) nonZero++;
+            if (matrix.M32 != 0f) nonZero++;
+            if (matrix.M33 != 0f) nonZero++;
+
+            if (nonZero < 6)
+                return false;
+
+            if (Math.Abs(matrix.M14) > 20000f || Math.Abs(matrix.M24) > 20000f || Math.Abs(matrix.M34) > 20000f)
+                return false;
+
+            return true;
         }
+
+        private static bool ValidateCameraMatrix(ulong cameraPtr) =>
+            TryReadMatrix(cameraPtr, UnityOffsets.Camera.ViewMatrix, out _);
 
         /// <summary>
         /// Candidate signatures for locating the AllCameras global in UnityPlayer.dll.
-        /// All reference the global via mov/lea reg,[rip+rel32] — rel32 at offset 3, instruction ends at 7.
-        /// Ordered by uniqueness (most distinctive first).
         /// </summary>
         private static readonly (string Sig, int RelOffset, int InstrLen, string Desc)[] AllCamerasSigs =
         [
-            // IDA 0x6DE0A9: mov rax,[rip+rel32]; mov r14,imm; mov ecx,[rax+?]; test ecx,ecx; jz; mov [rsp+?],rbx
             ("48 8B 05 ? ? ? ? 49 C7 C6 ? ? ? ? 8B 48 ? 85 C9 0F 84 ? ? ? ? 48 89 9C 24", 3, 7, "AllCameras@6DE0A9: mov rax,[rip]; mov r14,imm; test ecx; jz; mov [rsp],rbx"),
-            // IDA 0x790214: mov r8,[rip+rel32]; xor edx,edx; mov rcx,[r8+?]
             ("4C 8B 05 ? ? ? ? 33 D2 49 8B 48", 3, 7, "AllCameras@790214: mov r8,[rip]; xor edx; mov rcx,[r8]"),
-            // IDA 0xC30645: mov rax,[rip+rel32]; mov r14,imm; mov ecx,[rax+?]; test ecx,ecx; jz; mov [rsp+?],rsi
             ("48 8B 05 ? ? ? ? 49 C7 C6 ? ? ? ? 8B 48 ? 85 C9 0F 84 ? ? ? ? 48 89 B4 24", 3, 7, "AllCameras@C30645: mov rax,[rip]; mov r14,imm; test ecx; jz; mov [rsp],rsi"),
-            // IDA 0xD3A139: mov rbx,[rip+rel32]; mov rsi,[rbx+?]; mov rax,[rbx+?]; inc rsi; ...
             ("48 8B 1D ? ? ? ? 48 8B 73 ? 48 8B 43 ? 48 FF C6", 3, 7, "AllCameras@D3A139: mov rbx,[rip]; mov rsi,[rbx]; mov rax,[rbx]; inc rsi"),
         ];
 
-        /// <summary>
-        /// Resolves the AllCameras global address via signature scan on UnityPlayer.dll,
-        /// falling back to the hardcoded <see cref="ModuleBase.AllCameras"/> offset.
-        /// </summary>
         private static ulong ResolveAllCamerasAddr()
         {
             var unityBase = Memory.UnityBase;
@@ -372,7 +503,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
             DebugTestAllSignatures();
 
-            // Try signature scan first
             foreach (var (sig, relOff, instrLen, desc) in AllCamerasSigs)
             {
                 try
@@ -402,7 +532,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 }
             }
 
-            // Fallback: hardcoded offset
             var fallbackAddr = unityBase + ModuleBase.AllCameras;
             if (fallbackAddr.IsValidVirtualAddress())
             {
@@ -414,11 +543,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
             return 0;
         }
 
-        /// <summary>
-        /// DEBUG: Tests all signatures (AllCameras + Camera struct offsets) and stores results for
-        /// deferred output inside <see cref="DebugDumpState"/>.
-        /// Automatically runs in Debug builds; fully stripped in Release.
-        /// </summary>
         [Conditional("DEBUG")]
         private static void DebugTestAllSignatures()
         {
@@ -481,21 +605,19 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 }
             }
 
-            // Camera struct offset signatures
             DebugTestCameraOffsetSigs(bodyLines, "ViewMatrix", ViewMatrixSigs, UnityOffsets.Camera.ViewMatrix, unityBase);
             DebugTestCameraOffsetSigs(bodyLines, "FOV", FovSigs, UnityOffsets.Camera.FOV, unityBase);
             DebugTestCameraOffsetSigs(bodyLines, "AspectRatio", AspectRatioSigs, UnityOffsets.Camera.AspectRatio, unityBase);
 
-            // Auto-size: W = inner width between │ and │ (or ┌ and ┐)
             const string title = "Signature Health Audit";
-            int W = title.Length + 4; // "─ title ─" minimum
+            int W = title.Length + 4;
             foreach (var line in bodyLines)
-                if (line.Length + 2 > W) // " content " padding
+                if (line.Length + 2 > W)
                     W = line.Length + 2;
 
             var lines = new List<string>(bodyLines.Count + 2);
             {
-                int dashTotal = W - title.Length - 2; // 2 spaces around title
+                int dashTotal = W - title.Length - 2;
                 int dashLeft = dashTotal / 2;
                 int dashRight = dashTotal - dashLeft;
                 lines.Add($"{tag} ┌{new string('─', dashLeft)} {title} {new string('─', dashRight)}┐");
@@ -518,8 +640,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
 #if DEBUG
             _sigAuditLines = lines;
-
-            // Cache valid counts so DebugDumpState doesn't re-scan.
             _cachedAllCamerasValidSigs = CountValidFromAudit(bodyLines, AllCamerasSigs.Length);
             _cachedViewMatrixValidSigs = CountValidFromAudit(bodyLines, ViewMatrixSigs.Length, "ViewMatrix");
             _cachedFovValidSigs = CountValidFromAudit(bodyLines, FovSigs.Length, "FOV");
@@ -527,9 +647,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
 #endif
         }
 
-        /// <summary>
-        /// Counts "OK" results from the already-collected audit lines, avoiding re-scanning.
-        /// </summary>
         private static int CountValidFromAudit(List<string> bodyLines, int sigCount, string? sectionHeader = null)
         {
             int count = 0;
@@ -538,8 +655,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
             {
                 if (!inSection)
                 {
-                    // Find the target section header.
-                    // null means AllCameras (first section, header is "AllCameras Signatures").
                     if (sectionHeader is null
                         ? line.StartsWith("AllCameras", StringComparison.Ordinal)
                         : line.StartsWith(sectionHeader, StringComparison.Ordinal))
@@ -551,14 +666,11 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 if (line.StartsWith('[') && line.Contains("] OK "))
                     count++;
                 else if (!line.StartsWith('['))
-                    break; // Hit next section header
+                    break;
             }
             return count;
         }
 
-        /// <summary>
-        /// DEBUG helper: tests a set of Camera struct offset signatures and appends results to the buffer.
-        /// </summary>
         private static void DebugTestCameraOffsetSigs(List<string> bodyLines, string fieldName, CameraOffsetSig[] sigs, uint currentValue, ulong unityBase)
         {
             bodyLines.Add($"{fieldName} Signatures (current=0x{currentValue:X})");
@@ -625,25 +737,13 @@ namespace eft_dma_radar.Tarkov.GameWorld
         }
 
 #if DEBUG
-        /// <summary>
-        /// Sig audit lines collected by <see cref="DebugTestAllSignatures"/> for
-        /// deferred output inside <see cref="DebugDumpState"/>.
-        /// </summary>
         private static List<string>? _sigAuditLines;
-
-        /// <summary>
-        /// Cached signature valid counts from <see cref="DebugTestAllSignatures"/>,
-        /// used by <see cref="DebugDumpState"/> to avoid redundant sig scans.
-        /// </summary>
         private static int _cachedAllCamerasValidSigs;
         private static int _cachedViewMatrixValidSigs;
         private static int _cachedFovValidSigs;
         private static int _cachedAspectRatioValidSigs;
 #endif
 
-        /// <summary>
-        /// DEBUG: Dumps state once per game session.
-        /// </summary>
         [Conditional("DEBUG")]
         private static void DebugDumpStateOnce()
         {
@@ -653,11 +753,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
             DebugDumpState();
         }
 
-        /// <summary>
-        /// DEBUG: Dumps a comprehensive summary of all resolved addresses and offsets.
-        /// Includes the deferred sig audit box from <see cref="DebugTestAllSignatures"/>.
-        /// Automatically runs in Debug builds after successful initialization.
-        /// </summary>
         [Conditional("DEBUG")]
         private static void DebugDumpState()
         {
@@ -679,7 +774,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
             var lines = new List<string>();
 
 #if DEBUG
-            // Prepend the deferred sig audit box so both appear together.
             if (_sigAuditLines is not null)
             {
                 lines.AddRange(_sigAuditLines);
@@ -700,20 +794,9 @@ namespace eft_dma_radar.Tarkov.GameWorld
             lines.Add($"{tag} {Row($"ViewMatrix:         0x{UnityOffsets.Camera.ViewMatrix:X}")}");
             lines.Add($"{tag} {Row($"FOV:                0x{UnityOffsets.Camera.FOV:X}")}");
             lines.Add($"{tag} {Row($"AspectRatio:        0x{UnityOffsets.Camera.AspectRatio:X}")}");
-            lines.Add($"{tag} {Sep("SDK Offsets (EFTCameraManager)")}");
-            lines.Add($"{tag} {Row($"GetInstance_RVA:    0x{Offsets.EFTCameraManager.GetInstance_RVA:X}")}");
-            lines.Add($"{tag} {Row($"Camera:             0x{Offsets.EFTCameraManager.Camera:X}")}");
-            lines.Add($"{tag} {Row($"OpticCameraManager: 0x{Offsets.EFTCameraManager.OpticCameraManager:X}")}");
-            lines.Add($"{tag} {Sep("Signature Health")}");
-#if DEBUG
-            lines.Add($"{tag} {Row($"AllCameras:   {_cachedAllCamerasValidSigs}/{AllCamerasSigs.Length} sigs valid")}");
-            lines.Add($"{tag} {Row($"ViewMatrix:   {_cachedViewMatrixValidSigs}/{ViewMatrixSigs.Length} sigs valid")}");
-            lines.Add($"{tag} {Row($"FOV:          {_cachedFovValidSigs}/{FovSigs.Length} sigs valid")}");
-            lines.Add($"{tag} {Row($"AspectRatio:  {_cachedAspectRatioValidSigs}/{AspectRatioSigs.Length} sigs valid")}");
-#endif
             lines.Add($"{tag} ╚{new string('═', W)}╝");
 
-            Log.WriteBlock(lines); // Block output kept as-is for formatted box drawing
+            Log.WriteBlock(lines);
         }
 
         private static string FormatPtr(ulong ptr) =>
@@ -721,13 +804,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
         #region Camera Struct Offset Resolution
 
-        /// <summary>
-        /// Camera getter signature entry.
-        /// Two resolution strategies:
-        ///   Direct  — the sig matches the getter itself; read displacement at OffsetPos.
-        ///   Indirect — the sig matches a call-site (E8 rel32); resolve the call target first,
-        ///              then read the displacement from the target function body.
-        /// </summary>
         private readonly record struct CameraOffsetSig(
             string Sig,
             int OffsetPos,
@@ -737,14 +813,8 @@ namespace eft_dma_radar.Tarkov.GameWorld
             int TargetBodyDispSize,
             string Desc);
 
-        /// <summary>
-        /// Signatures for Camera::GetWorldToCameraMatrix in UnityPlayer.dll.
-        /// Returns a pointer to the ViewMatrix (lea rax,[rcx+disp32]).
-        /// </summary>
         private static readonly CameraOffsetSig[] ViewMatrixSigs =
         [
-            // IDA call-site at 0xC37468: call sub_1800A4690 → target is lea rax,[rcx+128h]; ret
-            // Sig matches the call + post-call context; E8 rel32 at offset 0, target body: 48 8D 81 XX XX XX XX C3
             new("E8 ? ? ? ? 48 3B 58 ? 0F 83 ? ? ? ? ? ? ? 48 8D 0C 5D ? ? ? ? 48 03 CB ? ? ? ? E8 ? ? ? ? 4C 8B C7 49 FF C0 ? ? ? ? ? 75",
                 0, 4, IsCallSite: true, TargetBodyDispOffset: 3, TargetBodyDispSize: 4,
                 "ViewMatrix call-site@C37468: call GetWorldToCameraMatrix; cmp rbx,[rax+10h]"),
@@ -752,26 +822,17 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
         private static readonly CameraOffsetSig[] FovSigs =
         [
-            // IDA sub_1807D3670: cmp dword ptr [rcx+53Ch],2; jnz → movss xmm0,[rcx+928h]; ret / movss xmm0,[rcx+1A8h]; ret
-            // Full function: 83 B9 [3C050000] 02 75 ? F3 0F 10 81 [28090000] C3 F3 0F 10 81 [A8010000] C3
-            // We wildcard the cmp displacement, jnz offset, and alternate-path displacement; extract FOV disp at the final movss.
             new("83 B9 ? ? ? ? 02 75 ? F3 0F 10 81 ? ? ? ? C3 F3 0F 10 81 ? ? ? ? C3", 22, 4, IsCallSite: false, 0, 0,
                 "GetFieldOfView@7D3670: cmp [rcx+?],2; jnz; movss ret; movss xmm0,[rcx+FOV]; ret"),
         ];
 
         private static readonly CameraOffsetSig[] AspectRatioSigs =
         [
-            // IDA call-site at 0x2EBF21: call sub_18013EE70 → target is movss xmm0,[rcx+518h]; ret
-            // Post-call context: mulss xmm8,[rip+?]; mulss xmm0,xmm6
             new("E8 ? ? ? ? F3 44 0F 59 05 ? ? ? ? F3 0F 59 C6",
                 0, 4, IsCallSite: true, TargetBodyDispOffset: 4, TargetBodyDispSize: 4,
                 "AspectRatio call-site@2EBF21: call get_aspect; mulss xmm8; mulss xmm0,xmm6"),
         ];
 
-        /// <summary>
-        /// Resolves Camera struct field offsets (ViewMatrix, FOV, AspectRatio) via signature scan.
-        /// Falls back to hardcoded defaults in <see cref="UnityOffsets.Camera"/> if any scan fails.
-        /// </summary>
         private static void ResolveCameraOffsets()
         {
             var unityBase = Memory.UnityBase;
@@ -786,10 +847,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 ref UnityOffsets.Camera.AspectRatio);
         }
 
-        /// <summary>
-        /// Resolves a Camera struct field offset via sig scan and applies it.
-        /// Logs only on change or failure — confirmed matches are silent.
-        /// </summary>
         private static void ApplyCameraOffset(CameraOffsetSig[] sigs, string fieldName, ulong unityBase, ref uint target)
         {
             var resolved = TryResolveCameraOffset(sigs, fieldName, unityBase);
@@ -800,17 +857,10 @@ namespace eft_dma_radar.Tarkov.GameWorld
             }
             else if (!resolved.HasValue)
             {
-                Log.Write(AppLogLevel.Warning, $"Camera.{fieldName} sig scan FAILED — using hardcoded 0x{target:X}", "CameraManager");
+                Log.Write(AppLogLevel.Warning, $"Camera.{fieldName} sig scan FAILED — probing at runtime (0x{target:X})", "CameraManager");
             }
         }
 
-        /// <summary>
-        /// Tries each signature to extract a Camera struct field offset from UnityPlayer.dll.
-        /// Supports two strategies:
-        ///   Direct  — displacement is read directly from the sig match.
-        ///   Indirect (call-site) — resolves E8 rel32 call target, then reads displacement from the target function body.
-        /// Returns the displacement value if found, or null if all signatures failed.
-        /// </summary>
         private static uint? TryResolveCameraOffset(CameraOffsetSig[] sigs, string fieldName, ulong unityBase)
         {
             foreach (var entry in sigs)
@@ -819,9 +869,7 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 {
                     var sigAddr = Memory.FindSignature(entry.Sig, "UnityPlayer.dll");
                     if (sigAddr == 0)
-                    {
                         continue;
-                    }
 
                     uint offset;
 
@@ -850,13 +898,8 @@ namespace eft_dma_radar.Tarkov.GameWorld
                         };
                     }
 
-                    // Sanity: Camera struct offsets should be reasonable (< 0x1000)
                     if (offset > 0 && offset < 0x1000)
-                    {
                         return offset;
-                    }
-
-                    // Offset out of range, try next sig
                 }
                 catch
                 {
@@ -870,13 +913,13 @@ namespace eft_dma_radar.Tarkov.GameWorld
         #endregion
 
         /// <summary>
-        /// Pattern scan to find EFT.CameraControl.CameraManager.Instance via GameAssembly.dll.
+        /// Locates CameraManager._instance through the TypeInfo static block, scanning the
+        /// statics for the manager reference rather than relying on a fixed field offset.
         /// </summary>
         private static ulong FindCameraManagerInstance()
         {
             try
             {
-                // Get GameAssembly base (IL2CPP binary)
                 var gameAssemblyBase = MemoryInterface.Memory.GameAssemblyBase;
                 if (!gameAssemblyBase.IsValidVirtualAddress())
                 {
@@ -884,67 +927,37 @@ namespace eft_dma_radar.Tarkov.GameWorld
                     return 0;
                 }
 
-                ulong methodAddr = gameAssemblyBase + Offsets.EFTCameraManager.GetInstance_RVA;
-
-                // Read method bytes
-                byte[] methodBytes = Memory.ReadBuffer(methodAddr, 128, false);
-                if (methodBytes == null || methodBytes.Length < 64)
-                {
-                    Log.Write(AppLogLevel.Warning, "Failed to read get_Instance method bytes.", "CameraManager");
+                ulong typeInfoTable = Memory.ReadValue<ulong>(
+                    gameAssemblyBase + Offsets.Special.TypeInfoTableRva, false);
+                if (!typeInfoTable.IsValidVirtualAddress())
                     return 0;
-                }
 
-                // Pattern 1: lea rcx, [rip+offset] → class metadata
-                for (int i = 0; i < methodBytes.Length - 7; i++)
+                ulong classPtr = Memory.ReadValue<ulong>(
+                    typeInfoTable + (ulong)Offsets.CameraManager.TypeIndex * 8, false);
+                if (!classPtr.IsValidVirtualAddress())
+                    return 0;
+
+                ulong staticFields = Memory.ReadValue<ulong>(
+                    classPtr + Offsets.Il2CppClass.StaticFields, false);
+                if (!staticFields.IsValidVirtualAddress())
+                    return 0;
+
+                _eftCameraManagerClassPtr = classPtr;
+
+                for (uint off = 0; off < StaticScanLimit; off += 8)
                 {
-                    if (methodBytes[i] == 0x48 && methodBytes[i + 1] == 0x8D && methodBytes[i + 2] == 0x0D)
-                    {
-                        int disp32 = BitConverter.ToInt32(methodBytes, i + 3);
-                        ulong classMetadataAddr = methodAddr + (ulong)i + 7 + (ulong)disp32;
+                    if (!Memory.TryReadValue(staticFields + off, out ulong instance))
+                        continue;
+                    if (!instance.IsValidVirtualAddress())
+                        continue;
 
-                        ulong classPtr = Memory.ReadPtr(classMetadataAddr, false);
-                        if (classPtr.IsValidVirtualAddress())
-                        {
-                            // Use the known Il2CppClass::static_fields offset first, then probe nearby offsets as fallback
-                            var knownOffset = Offsets.Il2CppClass.StaticFields;
-                            ReadOnlySpan<uint> fallbackOffsets = [knownOffset - 0x10, knownOffset - 0x08, knownOffset + 0x08, knownOffset + 0x10, knownOffset + 0x18];
+                    var className = TryClassName(instance);
+                    if (className is null)
+                        continue;
+                    if (!className.StartsWith("CameraManager", StringComparison.Ordinal))
+                        continue;
 
-                            if (TryReadStaticInstance(classPtr, knownOffset, out var instance))
-                            {
-                                _eftCameraManagerClassPtr = classPtr;
-                                return instance;
-                            }
-
-                            foreach (var offset in fallbackOffsets)
-                            {
-                                if (offset == knownOffset)
-                                    continue;
-                                if (TryReadStaticInstance(classPtr, offset, out instance))
-                                {
-                                    _eftCameraManagerClassPtr = classPtr;
-                                    return instance;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Pattern 2: mov rax, [rip+offset] → direct static field
-                for (int i = 32; i < methodBytes.Length - 7; i++)
-                {
-                    if (methodBytes[i] == 0x48 && methodBytes[i + 1] == 0x8B && methodBytes[i + 2] == 0x05)
-                    {
-                        int disp32 = BitConverter.ToInt32(methodBytes, i + 3);
-                        ulong staticFieldAddr = methodAddr + (ulong)i + 7 + (ulong)disp32;
-
-                        ulong instancePtr = Memory.ReadPtr(staticFieldAddr, false);
-                        if (instancePtr.IsValidVirtualAddress())
-                        {
-                            ulong testCamera = Memory.ReadPtr(instancePtr + Offsets.EFTCameraManager.Camera, false);
-                            if (testCamera.IsValidVirtualAddress())
-                                return instancePtr;
-                        }
-                    }
+                    return instance;
                 }
 
                 return 0;
@@ -956,36 +969,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
             }
         }
 
-        /// <summary>
-        /// Attempts to read the CameraManager singleton instance from an Il2CppClass pointer
-        /// using the given static_fields offset. Validates the result by checking the Camera field.
-        /// </summary>
-        private static bool TryReadStaticInstance(ulong classPtr, uint staticFieldsOffset, out ulong instance)
-        {
-            instance = 0;
-            try
-            {
-                var staticFieldsPtr = Memory.ReadPtr(classPtr + staticFieldsOffset, false);
-                if (!staticFieldsPtr.IsValidVirtualAddress())
-                    return false;
-
-                var instancePtr = Memory.ReadPtr(staticFieldsPtr, false);
-                if (!instancePtr.IsValidVirtualAddress())
-                    return false;
-
-                var testCamera = Memory.ReadPtr(instancePtr + Offsets.EFTCameraManager.Camera, false);
-                if (!testCamera.IsValidVirtualAddress())
-                    return false;
-
-                instance = instancePtr;
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         private static void MemDMA_GameStopped(object? sender, EventArgs e)
         {
             _eftCameraManagerInstance = default;
@@ -993,12 +976,11 @@ namespace eft_dma_radar.Tarkov.GameWorld
             _allCamerasAddr = default;
             _staticInitDone = false;
             _debugDumpDone = false;
+            _offsetProbed = false;
         }
 
         /// <summary>
         /// Checks if we are actually scoped using the optic's SightComponent zoom level.
-        /// NOTE: no longer gates on a fragile OpticCameraActive flag – as long as the
-        /// optic chain + zoom is valid, we consider ourselves scoped.
         /// </summary>
         private bool CheckIfScoped(LocalPlayer localPlayer)
         {
@@ -1007,7 +989,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
                 if (localPlayer is null)
                     return false;
 
-                // Require a valid optic camera pointer (from either path).
                 if (!OpticCamera.IsValidVirtualAddress())
                     return false;
 
@@ -1025,7 +1006,6 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
                 var sightComponent = Memory.ReadValue<SightComponent>(pSightComponent);
 
-                // Prefer ScopeZoomValue if non-zero
                 if (sightComponent.ScopeZoomValue != 0f)
                     return sightComponent.ScopeZoomValue > 1f;
 
@@ -1039,15 +1019,11 @@ namespace eft_dma_radar.Tarkov.GameWorld
             }
         }
 
-        /// <summary>
-        /// Executed on each realtime loop; queues view matrix + FOV/Aspect scatter reads.
-        /// </summary>
         public void OnRealtimeLoop(ScatterReadIndex index, /* Can Be Null */ LocalPlayer localPlayer)
         {
             IsADS = localPlayer?.CheckIfADS() ?? false;
             IsScoped = IsADS && CheckIfScoped(localPlayer!);
 
-            // Choose camera: scoped → optic, otherwise → FPS
             ulong camera = (IsADS && IsScoped && OpticCamera.IsValidVirtualAddress())
                 ? OpticCamera
                 : FPSCamera;
@@ -1057,14 +1033,11 @@ namespace eft_dma_radar.Tarkov.GameWorld
 
             ulong vmAddr = camera + UnityOffsets.Camera.ViewMatrix;
 
-            // View matrix
             index.AddEntry<Matrix4x4>(0, vmAddr);
 
             _viewMatrixCallback ??= ViewMatrixCallback;
             index.Callbacks += _viewMatrixCallback;
 
-            // Keep FOV / Aspect up to date from FPS camera regardless;
-            // WorldToScreen only applies zoom when IsScoped.
             if (FPSCamera.IsValidVirtualAddress())
             {
                 var fovAddr = FPSCamera + UnityOffsets.Camera.FOV;
@@ -1105,7 +1078,7 @@ namespace eft_dma_radar.Tarkov.GameWorld
         #region SightComponent structures
 
         [StructLayout(LayoutKind.Explicit, Pack = 1)]
-        private readonly ref struct SightComponent // EFT.InventoryLogic.SightComponent
+        private readonly ref struct SightComponent
         {
             [FieldOffset((int)Offsets.SightComponent._template)]
             private readonly ulong pSightInterface;
@@ -1143,7 +1116,7 @@ namespace eft_dma_radar.Tarkov.GameWorld
         }
 
         [StructLayout(LayoutKind.Explicit, Pack = 1)]
-        private readonly ref struct SightInterface // -.GInterfaceBB26
+        private readonly ref struct SightInterface
         {
             [FieldOffset((int)Offsets.SightInterface.Zooms)]
             private readonly ulong pZooms;
