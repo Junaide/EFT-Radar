@@ -51,7 +51,7 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
 
         // ── Resolution pipeline ──────────────────────────────────────────────
 
-        private static bool ResolveTypeInfoTableRva(ulong gaBase, bool quiet = false)
+private static bool ResolveTypeInfoTableRva(ulong gaBase, bool quiet = false)
         {
             var testedRvas = new HashSet<ulong>();
             var sigResults = new List<SigScanResult>(TypeInfoTableSigs.Length);
@@ -66,7 +66,18 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                     first = result;
             }
 
-            bool success;
+            _lastSigResults = [.. sigResults];
+
+            // Hardcoded RVA wins when it validates. The write-form sigs also match the adjacent
+            // s_TypeInfoDefinitionTable, which passes validation but enumerates to nothing.
+            if (Offsets.Special.TypeInfoTableRva != 0 &&
+                ValidateTypeInfoTable(gaBase, Offsets.Special.TypeInfoTableRva))
+            {
+                Log.WriteLine($"{LogTag} TypeInfoTable using hardcoded RVA: 0x{Offsets.Special.TypeInfoTableRva:X}");
+                _lastResolutionMode = "hardcoded (preferred)";
+                return true;
+            }
+
             if (first.HasValue)
             {
                 var prev = Offsets.Special.TypeInfoTableRva;
@@ -75,24 +86,13 @@ namespace eft_dma_radar.Tarkov.Unity.IL2CPP
                 if (prev != first.Value.rva)
                     Log.WriteLine($"{LogTag} TypeInfoTableRva UPDATED: 0x{prev:X} → 0x{first.Value.rva:X}");
                 _lastResolutionMode = "signature";
-                success = true;
-            }
-            else if (Offsets.Special.TypeInfoTableRva != 0 && ValidateTypeInfoTable(gaBase, Offsets.Special.TypeInfoTableRva))
-            {
-                Log.WriteLine($"{LogTag} TypeInfoTable using fallback RVA: 0x{Offsets.Special.TypeInfoTableRva:X}");
-                _lastResolutionMode = "fallback (hardcoded)";
-                success = true;
-            }
-            else
-            {
-                if (!quiet)
-                    Log.WriteLine($"{LogTag} WARNING: All TypeInfoTable resolution strategies failed — offsets may be stale!");
-                _lastResolutionMode = "FAILED";
-                success = false;
+                return true;
             }
 
-            _lastSigResults = [.. sigResults];
-            return success;
+            if (!quiet)
+                Log.WriteLine($"{LogTag} WARNING: All TypeInfoTable resolution strategies failed — offsets may be stale!");
+            _lastResolutionMode = "FAILED";
+            return false;
         }
 
         private static ((ulong rva, ulong sigAddr, string sig)?, SigScanResult) TryResolveFromSignature(

@@ -28,9 +28,15 @@ namespace SDK
         {
             public static uint Delay = 0x10;
         }
+        public readonly partial struct GamePlayerOwner
+        {
+            public static uint TypeIndex = 0x2118;
+            public static uint MyPlayer = 0x8;
+        }
         public readonly partial struct GameWorld
         {
             public static uint GameDateTime = 0xF0;
+            public static uint Location = 0xE8;
             public static uint SynchronizableObjectLogicProcessor = 0x278;
         }
         public readonly partial struct ClientLocalGameWorld
@@ -91,6 +97,7 @@ namespace SDK
         public readonly partial struct SynchronizableObjectLogicProcessor
         {
             public static uint _activeSynchronizableObjects = 0x10;
+            public static uint _staticSynchronizableObjects = 0x18;
         }
         public readonly partial struct TripwireSynchronizableObject
         {
@@ -190,6 +197,14 @@ namespace SDK
             public static uint IsDestroyed = 0x4D;
             public static uint WeaponSource = 0x98;
         }
+        public readonly partial struct Throwable
+        {
+            public static uint _isDestroyed = 0x4D;
+        }
+        public readonly partial struct SimpleCharacterController
+        {
+            public static uint Velocity = 0xF0;
+        }
         public readonly partial struct Player
         {
             public static uint _characterController = 0x40;
@@ -207,6 +222,8 @@ namespace SDK
             public static uint _healthController = 0xB10;
             public static uint _inventoryController = 0xB28;
             public static uint _handsController = 0xB30;
+            public static uint _playerLookRaycastTransform = 0xBE0;
+            public static uint LookTransform = 0xBE0;
             public static uint InteractionRayOriginOnStartOperation = 0xC2C;
             public static uint InteractionRayDirectionOnStartOperation = 0xC38;
             public static uint PlayerBones = 0xC50;
@@ -214,6 +231,24 @@ namespace SDK
             public static uint VoipID = 0xAA0;
             public static uint Id = 0xAA8;
             public static uint GameWorld = 0x778;
+        }
+        public readonly partial struct PlayerBones
+        {
+            public static uint WeaponRootThird = 0x40;
+            public static uint Ribcage = 0x148;
+            public static uint Fireport = 0x1D0;
+        }
+        public readonly partial struct BifacialTransform
+        {
+            public static uint Original = 0x10;
+        }
+        public readonly partial struct TransformLinks
+        {
+            public static uint Self = 0x28;
+        }
+        public readonly partial struct PlayerSpring
+        {
+            public static uint Fireport = 0x88;
         }
         public readonly partial struct ObservedPlayerView
         {
@@ -240,13 +275,27 @@ namespace SDK
         }
         public readonly partial struct ObservedMovementController
         {
+            public static uint Model = 0x10;
+            public static uint StateContext = 0xB0;
             public static uint Rotation = 0x20;
             public static uint Velocity = 0xF8;
+        }
+        public readonly partial struct ObservedPlayerStateContext
+        {
+            public static uint Rotation = 0x28;
+        }
+        public readonly partial struct ObservedPlayerMovementModel
+        {
+            public static uint Velocity = 0x30;
         }
         public readonly partial struct ObservedHandsController
         {
             public static uint ItemInHands = 0x58;
             public static uint BundleAnimationBones = 0xA8;
+        }
+        public readonly partial struct ObservedPlayerHands
+        {
+            public static uint Item = 0x58;
         }
         public readonly partial struct BundleAnimationBonesController
         {
@@ -269,8 +318,8 @@ namespace SDK
             public static uint PositionZeroSum = 0x38C;
             public static uint Shootingg = 0x78;
             public static uint _aimingSpeed = 0x1B8;
-            public static uint _isAiming = 0x15D;
-            public static uint _optics = 0x198;
+            public static uint _isAiming = 0x175;
+            public static uint _optics = 0x1D0;
             public static uint _shotDirection = 0x228;
             public static uint Mask = 0x50;
             public static uint HandsContainer = 0x40;
@@ -286,6 +335,7 @@ namespace SDK
         public readonly partial struct SightNBone
         {
             public static uint Mod = 0x10;
+            public static uint Bone = 0x18;
         }
         public readonly partial struct ShotEffector
         {
@@ -339,7 +389,7 @@ namespace SDK
         }
         public readonly partial struct WishlistManager
         {
-            public static uint Items = 0x28;
+            public static uint Items = 0x30;
         }
         public readonly partial struct PlayerInfo
         {
@@ -388,13 +438,20 @@ namespace SDK
         }
         public readonly partial struct ItemHandsController
         {
+            public static uint HandsHierarchy = 0x68;
             public static uint Item = 0x70;
         }
         public readonly partial struct FirearmController
         {
+            public static uint Firearms = 0xE0;
+            public static uint GunBaseTransform = 0x158;
             public static uint Fireport = 0x160;
             public static uint TotalCenterOfImpact = 0x100;
             public static uint WeaponLn = 0x110;
+        }
+        public readonly partial struct Firearms
+        {
+            public static uint Fireport = 0xD8;
         }
         public readonly partial struct ClientFirearmController
         {
@@ -433,7 +490,7 @@ namespace SDK
         }
         public readonly partial struct InventoryController
         {
-            public static uint Inventory = 0x120;
+            public static uint Inventory = 0x100;
         }
         public readonly partial struct Inventory
         {
@@ -482,8 +539,8 @@ namespace SDK
         }
         public readonly partial struct Slot
         {
-            public static uint ContainedItem = 0x58;
-            public static uint ID = 0x68;
+            public static uint ContainedItem = 0x48;
+            public static uint ID = 0x58;
             public static uint Required = 0x18;
         }
         public readonly partial struct InteractiveLootItem
@@ -496,8 +553,8 @@ namespace SDK
         }
         public readonly partial struct LootableContainer
         {
-            public static uint InteractingPlayer = 0x150;
-            public static uint ItemOwner = 0x178;
+            public static uint InteractingPlayer = 0x180;
+            public static uint ItemOwner = 0x198;
             public static uint Template = 0x180;
         }
         public readonly partial struct LootableContainerItemOwner
@@ -514,6 +571,12 @@ namespace SDK
             public static uint Name = 0x78;
             public static uint TemplateId = 0x90;
             public static uint Item = 0x100;
+        }
+        public readonly partial struct Item
+        {
+            public static uint StackObjectsCount = 0x24;
+            public static uint Version = 0x28;
+            public static uint Template = 0x60;
         }
         public readonly partial struct LootItemMod
         {
@@ -532,7 +595,16 @@ namespace SDK
         {
             public static uint FireMode = 0xA0;
             public static uint Chambers = 0xB0;
-            public static uint _magSlotCache = 0xC8;
+            public static uint _magSlotCache = 0xD8;
+        }
+        public readonly partial struct Weapon
+        {
+            public static uint Chambers = 0xB0;
+            public static uint MagazineSlotCache = 0xD8;
+        }
+        public readonly partial struct Magazine
+        {
+            public static uint Cartridges = 0xA8;
         }
         public readonly partial struct LevelSettings
         {
@@ -600,7 +672,7 @@ namespace SDK
         }
         public readonly partial struct LootItemMagazine
         {
-            public static uint Cartridges = 0x1A8;
+            public static uint Cartridges = 0xA8;
             public static uint LoadUnloadModifier = 0x1B0;
         }
         public readonly partial struct MagazineClass
@@ -616,7 +688,7 @@ namespace SDK
         {
             public static uint Name = 0x10;
             public static uint ShortName = 0x18;
-            public static uint _id = 0x118;
+            public static uint _id = 0xE0;
             public static uint Weight = 0x28;
             public static uint QuestItem = 0x34;
         }
@@ -683,6 +755,11 @@ namespace SDK
             public static uint Camera = 0x68;
             public static uint CurrentOpticSight = 0x70;
         }
+        public readonly partial struct OpticSight
+        {
+            public static uint LensRenderer = 0x48;
+            public static uint ScopeTransform = 0x58;
+        }
         public readonly partial struct GPUInstancerRuntimeData
         {
             public static uint instanceBounds = 0x20;
@@ -692,6 +769,11 @@ namespace SDK
             public static uint OpticCameraManager = 0x120;
             public static uint Camera = 0x38;
             public static uint GetInstance_RVA = 0x2CF8AB0; // TODO: re-resolve
+        }
+        public readonly partial struct CameraManager
+        {
+            public static uint TypeIndex = 0x347F;
+            public static uint Instance = 0x0;
         }
         public readonly partial struct SightComponent
         {
@@ -718,9 +800,87 @@ namespace SDK
             public static uint WindMagnitude = 0x14;
             public static uint isEnabled = 0x10;
         }
+        public readonly partial struct HideoutController
+        {
+            public static uint Areas = 0x80;
+        }
+        public readonly partial struct HideoutArea
+        {
+            public static uint Levels = 0x48;
+            public static uint Data = 0x70;
+        }
+        public readonly partial struct HideoutAreaData
+        {
+            public static uint CurrentLevel = 0xA8;
+            public static uint Status = 0xC8;
+        }
+        public readonly partial struct HideoutAreaLevel
+        {
+            public static uint Stage = 0xA0;
+        }
+        public readonly partial struct HideoutStage
+        {
+            public static uint Requirements = 0x18;
+        }
+        public readonly partial struct HideoutRelatedRequirements
+        {
+            public static uint Data = 0x10;
+        }
+        public readonly partial struct HideoutRequirement
+        {
+            public static uint Fulfilled = 0x18;
+        }
+        public readonly partial struct HideoutItemRequirement
+        {
+            public static uint TemplateId = 0x48;
+            public static uint UserItemsCount = 0x54;
+            public static uint RequiredCount = 0x5C;
+        }
+        public readonly partial struct HideoutAreaRequirement
+        {
+            public static uint AreaType = 0x38;
+            public static uint RequiredLevel = 0x3C;
+        }
+        public readonly partial struct HideoutSkillRequirement
+        {
+            public static uint SkillName = 0x38;
+            public static uint SkillLevel = 0x40;
+        }
+        public readonly partial struct HideoutTraderUnlockRequirement
+        {
+            public static uint TraderId = 0x40;
+        }
+        public readonly partial struct HideoutTraderLoyaltyRequirement
+        {
+            public static uint LoyaltyLevel = 0x40;
+            public static uint TraderId = 0x48;
+        }
+        public readonly partial struct HideoutAreaQTEOverlay
+        {
+            public static uint TypeIndex = 0x2684;
+            public static uint QteController = 0x0;
+        }
+        public readonly partial struct QTEController
+        {
+            public static uint TypeIndex = 0x26AB;
+            public static uint SpawnedQtes = 0x90;
+        }
+        public readonly partial struct ShrinkingCircleQTE
+        {
+            public static uint TypeIndex = 0x26B8;
+            public static uint Speed = 0x20;
+            public static uint SuccessRange = 0x24;
+            public static uint MinScale = 0x2C;
+            public static uint TargetInput = 0x30;
+            public static uint DynamicCircleImage = 0x38;
+            public static uint DynamicCircleInnerBorder = 0x40;
+            public static uint SuccessStartScale = 0x90;
+            public static uint SuccessEndScale = 0x98;
+            public static uint IsSuccess = 0xA0;
+        }
         public readonly partial struct Special
         {
-            public static ulong TypeInfoTableRva = 0x5AA9118; // TODO: re-resolve
+            public static ulong TypeInfoTableRva = 0x75E1488; // EFT 1.3.5.48982 / Unity 6000.5.7f1
             public static uint EFTHardSettings_TypeIndex = 225;
             public static uint GPUInstancerManager_TypeIndex = 4917;
             public static uint WeatherController_TypeIndex = 10104;
@@ -760,7 +920,7 @@ namespace SDK
             public const uint Name = 0x10;
             public const uint Namespace = 0x18;
             public const uint Fields = 0x80;
-            public const uint StaticFields = 0xB8;
+            public const uint StaticFields = 0xA0;
             public const uint Methods = 0x98;
             public const uint MethodCount = 0x120;
             public const uint FieldCount = 0x124;

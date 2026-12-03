@@ -20,7 +20,13 @@ namespace eft_dma_radar.Common.Unity
         #endregion
 
         #region Native bridge
-        /// <summary>il2cpp wrapper -> native UnityEngine.Object.</summary>
+        /// <summary>Managed wrapper -> native UnityEngine.Object.</summary>
+        public readonly struct ManagedObject
+        {
+            public const uint NativePointer = 0x10;
+        }
+
+        /// <summary>Legacy alias.</summary>
         public readonly struct NativeObject
         {
             public const uint CachedPtr = 0x10;
@@ -35,7 +41,9 @@ namespace eft_dma_radar.Common.Unity
 
             /// <summary>GCHandle slot, not a pointer - two derefs required.</summary>
             public const uint ObjectClassOffset = 0x28;
-            public const uint GameObject = 0x30;
+
+            /// <summary>Component -> owning GameObject.</summary>
+            public const uint GameObject = 0x48;
         }
         #endregion
 
@@ -44,7 +52,16 @@ namespace eft_dma_radar.Common.Unity
         {
             /// <summary>Legacy: removed in Unity 6. Use Component.ObjectClassOffset.</summary>
             public const uint ObjectClassOffset = 0x80;
+
+            /// <summary>Inline ComponentArray header base (ArrayBase).</summary>
             public const uint ComponentsOffset = 0x48;
+
+            /// <summary>Component count. Equals ComponentsOffset + ComponentArray.Size.</summary>
+            public const uint ComponentCountOffset = 0x58;
+
+            /// <summary>Bytes per ComponentArray entry.</summary>
+            public const uint ComponentStep = 0x18;
+
             public const uint NameOffset = 0x78;
         }
         #endregion
@@ -63,7 +80,7 @@ namespace eft_dma_radar.Common.Unity
             /// <summary>Entry[0] component pointer, relative to ArrayBase.</summary>
             public const uint Items = 0x08;
 
-            /// <summary>Entry stride. Verify live - 0x10 prior build, 0x18 reported current.</summary>
+            /// <summary>Entry stride.</summary>
             public const uint EntryStride = 0x18;
         }
         #endregion
@@ -97,7 +114,7 @@ namespace eft_dma_radar.Common.Unity
         {
             /// <summary>GOM slot. Holds a POINTER to the GOM struct - deref once.</summary>
             public const uint GameObjectManager = 0x2053CB0;
-            public const uint AllCameras = 0x1F7DB00;
+            public const uint AllCameras = 0x1F7CB00;
             public const uint InputManager = 0x1C91748;
             public const uint GfxDevice = 0x1CF9F48;
         }
@@ -115,8 +132,8 @@ namespace eft_dma_radar.Common.Unity
 
         public readonly struct TransformAccess
         {
-            public const uint IndexOffset = 0x48;
-            public const uint HierarchyOffset = 0x40;
+            public const uint IndexOffset = 0x68;
+            public const uint HierarchyOffset = 0x60;
 
             // Legacy aliases, now living on TransformHierarchy
             public const uint Vertices = TransformHierarchy.VerticesOffset;
@@ -125,9 +142,9 @@ namespace eft_dma_radar.Common.Unity
 
         public readonly struct TransformHierarchy
         {
-            public const uint IndicesOffset = 0x70;
-            public const uint VerticesOffset = 0x88;
-            public const uint ParentIndices = 0x70;
+            public const uint IndicesOffset = 0x50;
+            public const uint VerticesOffset = 0x60;
+            public const uint ParentIndices = 0x50;
             public const int TransformStride = 0x30;
             public const int ParentTerminator = -1;
         }
@@ -142,8 +159,6 @@ namespace eft_dma_radar.Common.Unity
             public const uint GameObject = 0x58;
             public const uint Materials = 0x170;
             public const uint Count = 0x180;
-            const int IL2CPP_ARRAY_LENGTH = 0x18;
-            const int IL2CPP_ARRAY_DATA = 0x20;
         }
 
         public static class Il2CppArray
@@ -160,13 +175,15 @@ namespace eft_dma_radar.Common.Unity
 
         public readonly struct Camera
         {
-            // Sig-scanned at runtime, hardcoded as fallback
-            public static uint ViewMatrix = 0x334;
+            public static uint ViewMatrix = 0x118;
             public static uint Projection = 0x374;
             public static uint ViewMatrixAlt = 0xA8;
             public static uint ProjectionAlt = 0xE8;
-            public static uint FOV = 0x188;
-            public static uint AspectRatio = 0x4F8;
+            public static uint FOV = 0x198;
+            public static uint AspectRatio = 0x510;
+            public const uint CullingMatrix = 0x128;
+            public const uint NonJitteredProjectionSet = 0x57C;
+            public const uint NonJitteredProjectionMatrix = 0x780;
             public const uint LastPosition = 0x454;
             public const uint ZoomLevel = 0xE8;
             public const uint DerefIsAddedOffset = 0x35;
@@ -197,8 +214,8 @@ namespace eft_dma_radar.Common.Unity
             public static readonly uint[] LevelSettingsChain =
             [
                 GameObject.ComponentsOffset,
-                0x18,
-                Component.ObjectClassOffset
+                GameObject.ComponentStep,
+                ManagedObject.NativePointer
             ];
         }
 
@@ -239,24 +256,23 @@ namespace eft_dma_radar.Common.Unity
         #region IL2CPP Pointer Chains
         /// <summary>
         /// Wrapper -> TransformInternal (native path).
-        /// 0x10 cached ptr | 0x30 GameObject | 0x48 array | 0x08 entry[0] | 0x10 TransformInternal.
-        /// Walk entries by ComponentArray.EntryStride; component at entry + 0x08.
+        /// 0x10 cached ptr | 0x48 GameObject | 0x48 array | 0x08 entry[0] | 0x10 native.
         /// </summary>
         public static readonly uint[] TransformChain =
         [
-            NativeObject.CachedPtr,
+            ManagedObject.NativePointer,
             Component.GameObject,
             GameObject.ComponentsOffset,
             ComponentArray.Items,
             Transform.InternalOffset
         ];
 
-        /// <summary>GameWorld GameObject -> instance.</summary>
+        /// <summary>GameWorld GameObject -> native GameWorld instance.</summary>
         public static readonly uint[] GameWorldChain =
         [
             GameObject.ComponentsOffset,
-            0x18,
-            Component.ObjectClassOffset
+            GameObject.ComponentStep,
+            ManagedObject.NativePointer
         ];
         #endregion
 
